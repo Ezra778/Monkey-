@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monkey Miners</title>
+<style>body{margin:0;background:#87ceeb;font-family:sans-serif}#info{position:fixed;top:10px;width:100%;text-align:center;font-size:20px}</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="info">Monkey Miners: open in your Quest browser and press Enter VR</div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+const ROLE = 'owner';            // 'player', 'mod' or 'owner'
+const ARENA = 12;
+const V = (x=0,y=0,z=0) => new THREE.Vector3(x,y,z);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 100);
+camera.position.set(0, 1.6, 0);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445533, 2.5));
+
+const rig = new THREE.Group();   // moving this moves the player
+rig.add(camera);
+scene.add(rig);
+
+const mat = c => new THREE.MeshLambertMaterial({color:c});
+function box(x,y,z,w,h,d,color,mineable=false){
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat(color));
+  mesh.position.set(x,y,z);
+  scene.add(mesh);
+  const b = {mesh, box:new THREE.Box3().setFromObject(mesh), mineable, hits:0, gone:false};
+  boxes.push(b);
+  return b;
+}
+const boxes = [];
+box(0,-0.5,0, 30,1,30, 0x3a7d2c);                       // floor
+for (const [x,z] of [[-5,-5],[5,-5],[-5,5],[5,5],[0,-9]]) {
+  box(x,2,z, 0.7,4,0.7, 0x6b4423);                      // tree trunk
+  box(x,4.3,z, 2.4,0.6,2.4, 0x2e8b3d);                  // tree top
+}
+for (const [x,y,z] of [[-2,.3,-2],[-1.4,.3,-2],[-2,.9,-2],[2,.3,-2],[2.6,.3,-2],
+                       [2.6,.9,-2],[0,.3,-4],[-3,.3,1],[3,.3,1],[3,.9,1]])
+  box(x,y,z, 0.6,0.6,0.6, 0x888899, true);              // ore blocks
+
+// Hands
+const hands = [0,1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i);
+  const paw = new THREE.Mesh(new THREE.SphereGeometry(0.06,16,12), mat(0x73401a));
+  grip.add(paw);
+  rig.add(grip);
+  const h = {grip, paw, pad:null, side:null, planted:false, anchor:V(), normal:V()};
+  grip.addEventListener('connected', e => { h.pad = e.data.gamepad; h.side = e.data.handedness; });
+  grip.addEventListener('disconnected', () => { h.pad = null; h.side = null; h.planted = false; });
+  return h;
+});
+const world = local => local.clone().applyQuaternion(rig.quaternion).add(rig.position);
+
+// Monster grappling hook (right hand)
+const aims = [0,1].map(i => { const a = renderer.xr.getController(i); rig.add(a); return a; });
+const hook = new THREE.Mesh(new THREE.TorusGeometry(0.07,0.02,8,16,4.5), mat(0x999999));
+hook.position.z = -0.08; hook.rotation.y = Math.PI/2; hook.visible = false;
+hands.forEach(h => h.grip.addEventListener('connected', e => {
+  if (e.data.handedness === 'right') h.grip.add(hook);
+}));
+const rope = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(),V()]),
+  new THREE.LineBasicMaterial({color:0x222222}));
+rope.visible = false; rope.frustumCulled = false; scene.add(rope);
+let grapple = null;
+
+// Fire the hook where the right controller points.
+function updateGrapple(){
+  const i = hands.findIndex(h => h.side === 'right');
+  const h = hands[i];
+  const held = monster && !menu && !!h?.pad?.buttons[1]?.pressed;
+  if (held && !h.gripHeld) {
+    const from = world(aims[i].position);
+    const dir = V(0,0,-1).applyQuaternion(aims[i].quaternion).applyQuaternion(rig.quaternion);
+    const ray = new THREE.Ray(from, dir);
+    let best = 25;
+    for (const b of boxes) {
+      if (b.gone) continue;
+      const p = ray.intersectBox(b.box, V());
+      if (p && p.distanceTo(from) < best) { best = p.distanceTo(from); grapple = {point:p, box:b}; }
+    }
+    if (grapple) h.pad.hapticActuators?.[0]?.pulse(1, 100);
+  }
+  if (h) h.gripHeld = held;
+  if (!held || grapple?.box.gone) grapple = null;
+  rope.visible = !!grapple;
+  if (grapple) rope.geometry.setFromPoints([world(h.grip.position), grapple.point]);
+}
+
+// Other monkey
+const monkey = new THREE.Group();
+function ball(x,y,z,r,c){
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r,16,12), mat(c));
+  m.position.set(x,y,z); monkey.add(m);
+}
+ball(0,.55,0,.3,0x73401a); ball(0,1.05,0,.3,0x73401a); ball(0,.98,.23,.16,0xe6b380);
+ball(-.3,1.12,0,.12,0xe6b380); ball(.3,1.12,0,.12,0xe6b380);
+ball(-.1,1.14,.27,.04,0x000000); ball(.1,1.14,.27,.04,0x000000);
+monkey.position.set(0,0,-6);
+scene.add(monkey);
+
+// Text panels
+function label(text, w=0.4, h=0.07, bg='#222'){
+  const c = document.createElement('canvas'); c.width = 512; c.height = 90;
+  const tex = new THREE.CanvasTexture(c);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w,h),
+    new THREE.MeshBasicMaterial({map:tex, side:THREE.DoubleSide}));
+  mesh.setText = t => {
+    const g = c.getContext('2d');
+    g.fillStyle = bg; g.fillRect(0,0,512,90);
+    g.fillStyle = '#fff'; g.font = 'bold 40px sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t,256,45);
+    tex.needsUpdate = true;
+  };
+  mesh.setText(text);
+  return mesh;
+}
+const hud = label('Ore: 0', 0.2, 0.04);
+hud.position.set(0, -0.2, -0.6);
+camera.add(hud);
+
+// Game state and menu
+let ore=0, monster=false, frozen=false, fast=false, lowG=false;
+let monkeyIsIt=true, safeUntil=3, now=0, menu=null, nextPress=0, nextMine=0, menuHeld=false, turned=false;
+const vel = V();
+let status = 'Monkey is it!';
+const showHud = () => hud.setText(`Ore: ${ore}  |  ${status}`);
+showHud();
+const addOre = n => { ore += n; showHud(); };
+
+function moveMonkeyAway(){
+  const a = Math.random()*Math.PI*2;
+  monkey.position.set(Math.cos(a)*8, 0, Math.sin(a)*8);
+}
+function goToStart(){
+  grapple = null; rope.visible = false;
+  rig.position.set(0,0,0); vel.set(0,0,0);
+  hands.forEach(h => h.planted = false);
+}
+function toggleMonster(){
+  monster = !monster;
+  hook.visible = monster;
+  grapple = null; rope.visible = false;
+  hands.forEach(h => { h.paw.material.color.set(monster?0xcc0000:0x73401a); h.paw.scale.setScalar(monster?1.8:1); });
+  status = monster ? 'You are the MONSTER' : 'Monkey is it!';
+  monkeyIsIt = true; safeUntil = now+3; showHud();
+}
+function toggleMenu(){
+  if (menu) { scene.remove(menu); menu = null; return; }
+  const items = [['Be the monster', toggleMonster]];
+  if (ROLE==='mod' || ROLE==='owner') items.push(
+    ['MOD: Freeze monkey', () => frozen = !frozen],
+    ['MOD: Move monkey', moveMonkeyAway]);
+  if (ROLE==='owner') items.push(
+    ['OWNER: Super speed', () => fast = !fast],
+    ['OWNER: Low gravity', () => lowG = !lowG],
+    ['OWNER: +100 ore', () => addOre(100)],
+    ['OWNER: Reset blocks', () => boxes.filter(b=>b.mineable).forEach(b => {
+      b.gone=false; b.hits=0; b.mesh.visible=true; b.mesh.scale.setScalar(1); })]);
+  items.push(['Go to start', () => { goToStart(); toggleMenu(); }]);
+  menu = new THREE.Group();
+  items.forEach(([text,action],i) => {
+    const b = label(text);
+    b.position.y = 0.28 - i*0.085;
+    b.userData.action = action;
+    menu.add(b);
+  });
+  // Placed in front of you; it travels with you.
+  const head = camera.position;
+  const fwd = V(0,0,-1).applyQuaternion(camera.quaternion); fwd.y=0; fwd.normalize();
+  menu.position.copy(head).addScaledVector(fwd,0.5);
+  menu.position.y -= 0.1;
+  menu.rotation.y = Math.atan2(-fwd.x,-fwd.z);
+  rig.add(menu);
+}
+
+// Where does the line from head to hand first hit something?
+function touch(from, to){
+  const dir = to.clone().sub(from), len = dir.length();
+  const ray = new THREE.Ray(from, dir.normalize());
+  let best=null;
+  for (const b of boxes) {
+    if (b.gone) continue;
+    const big = b.box.clone().expandByScalar(0.06);
+    const p = ray.intersectBox(big, V());
+    if (!p || big.containsPoint(from)) continue;
+    const d = p.distanceTo(from);
+    if (d > len || (best && d >= best.d)) continue;
+    const n = V(); let min = Infinity;
+    for (const k of ['x','y','z']) {
+      if (Math.abs(p[k]-big.min[k]) < min) { min=Math.abs(p[k]-big.min[k]); n.set(0,0,0); n[k]=-1; }
+      if (Math.abs(p[k]-big.max[k]) < min) { min=Math.abs(p[k]-big.max[k]); n.set(0,0,0); n[k]=1; }
+    }
+    best = {d, point:p, normal:n};
+  }
+  return best;
+}
+
+// Keep a ball (your head or hips) out of the blocks
+function pushOut(center, r){
+  for (const b of boxes) {
+    if (b.gone) continue;
+    const c = b.box.clampPoint(center, V());
+    const off = center.clone().sub(c), d = off.length();
+    if (d > 0 && d < r) {
+      off.multiplyScalar((r-d)/d);
+      rig.position.add(off); center.add(off);
+      if (off.y > 0 && vel.y < 0) { vel.y = 0; vel.x *= 0.85; vel.z *= 0.85; }
+    }
+  }
+}
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.033);
+  if (!renderer.xr.isPresenting || dt <= 0) { renderer.render(scene,camera); return; }
+  now += dt;
+  const head = world(camera.position);
+
+  // Movement
+  updateGrapple();
+  const move = V(); let count = 0;
+  for (const h of hands) {
+    if (!h.side || grapple) { h.planted = false; continue; }
+    const p = world(h.grip.position);
+    if (h.planted && p.clone().sub(h.anchor).dot(h.normal) > 0.03) h.planted = false;
+    if (!h.planted) {
+      const t = touch(head, p);
+      if (t) { h.planted = true; h.anchor.copy(t.point); h.normal.copy(t.normal); }
+    }
+    if (h.planted) { move.add(h.anchor).sub(p); count++; }
+  }
+  const max = fast ? 12 : 6;
+  if (grapple) {
+    const pull = grapple.point.clone().sub(head);
+    const d = pull.length();
+    vel.lerp(pull.normalize().multiplyScalar(d > 0.8 ? 10 : 0), Math.min(1, 8*dt));
+  }
+  else if (count) vel.copy(move).divideScalar(count*dt).clampLength(0,max);
+  else vel.y -= (lowG ? 3 : 9.8) * dt;
+  rig.position.addScaledVector(vel, dt);
+  head.copy(world(camera.position));
+  pushOut(head, 0.18);
+  const hips = head.clone(); hips.y -= Math.min(1.0, camera.position.y*0.65);
+  pushOut(hips, 0.2);
+  if (rig.position.y < -5 || Math.abs(rig.position.x) > 16 || Math.abs(rig.position.z) > 16) goToStart();
+
+  // Buttons and sticks
+  for (const h of hands) {
+    if (!h.pad) continue;
+    if (h.side === 'left') {
+      const y = !!h.pad.buttons[5]?.pressed;
+      if (y && !menuHeld) toggleMenu();
+      menuHeld = y;
+    } else {
+      const p = world(h.grip.position);
+      const x = h.pad.axes[2] || 0;
+      if (Math.abs(x) > 0.7 && !turned) {          // snap turn
+        const a = -Math.sign(x)*Math.PI/6, before = world(camera.position);
+        rig.rotateY(a);
+        rig.position.add(before.sub(world(camera.position)));
+        hands.forEach(o => o.planted = false);
+        turned = true;
+      }
+      if (Math.abs(x) < 0.3) turned = false;
+      if (menu && now > nextPress) {
+        const hit = menu.children.find(b => {
+          const q = b.worldToLocal(p.clone());
+          return Math.abs(q.x) < 0.2 && Math.abs(q.y) < 0.035 && Math.abs(q.z) < 0.05;
+        });
+        if (hit) { nextPress = now+0.7; hit.userData.action(); }
+      }
+      if (!menu && h.pad.buttons[0]?.pressed && now > nextMine) {
+        const b = boxes.find(b => b.mineable && !b.gone && b.box.distanceToPoint(p) < 0.15);
+        if (b) {
+          nextMine = now+0.35;
+          b.mesh.scale.multiplyScalar(0.92);
+          h.pad.hapticActuators?.[0]?.pulse(0.8, 60);
+          if (++b.hits >= 3) { b.gone = true; b.mesh.visible = false; addOre(1); }
+        }
+      }
+    }
+  }
+
+  // Other monkey
+  if (!frozen) {
+    const me = world(camera.position);
+    const to = V(me.x-monkey.position.x, 0, me.z-monkey.position.z);
+    const dist = to.length();
+    const chasing = monkeyIsIt && !monster;
+    const waiting = now < safeUntil;
+    monkey.lookAt(me.x, 0, me.z);
+    if (!(chasing && waiting)) {
+      monkey.position.addScaledVector(to.normalize(), (chasing?1:-1) * 2 * dt);
+      monkey.position.clampLength(0, ARENA);
+    }
+    if (!waiting && dist < 0.8 && me.y < 3) {
+      safeUntil = now+3;
+      if (monster) { moveMonkeyAway(); status = 'You caught the monkey!'; }
+      else { monkeyIsIt = !monkeyIsIt; status = monkeyIsIt ? 'Monkey is it!' : 'You are it!'; }
+      showHud();
+    }
+  }
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
